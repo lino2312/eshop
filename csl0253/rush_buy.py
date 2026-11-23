@@ -43,7 +43,7 @@ logging.basicConfig(
     ]
 )
 
-VERSION = "V2.0.5"
+VERSION = "V2.0.6"
 TARGET_URL = ""
 LOGIN_URL = "https://eshop.hkcsl.com/on/demandware.store/Sites-hkt-hk-Site/zh_HK/Login-Show"
 CHECKOUT_URL = "https://eshop.hkcsl.com/on/demandware.store/Sites-hkt-hk-Site/zh_HK/Checkout-Begin?stage=payment"
@@ -1050,12 +1050,13 @@ return fetch('/zh_HK/cart', {credentials: 'include'}).then(r => r.text()).then(h
 
         has_custom_select = False
         has_native_select = False
+        # 商品页主体已出现，下拉框早就在页面上了；不给短超时的话找不到时各等 10 秒（默认超时）
         try:
-            has_custom_select = len(self.tab.eles(".select-items")) >= 2
+            has_custom_select = len(self.tab.eles(".select-items", timeout=1)) >= 2
         except Exception:
             pass
         try:
-            has_native_select = bool(self.tab.eles("select.select-color"))
+            has_native_select = bool(self.tab.eles("select.select-color", timeout=1))
         except Exception:
             pass
 
@@ -2234,18 +2235,48 @@ return fetch(arguments[0], {
             return "fail"
 
     def _submit_order_on_checkout_tab(self):
-        """在预结账 tab 上点击提交订单按钮"""
+        """在预结账 tab 上点击提交订单按钮。
+
+        结账页是加手机之前打开的（那时购物车里只有耳机），有时点提交后页面做前端校验
+        报「請選擇店鋪」不跳转。点完等几秒，没离开结账页就刷新结账页（带上最新购物车），
+        重选信用卡和条款再点一次。
+        """
         self.logger.info(f"结账步骤3: 在预结账页点提交订单。当前地址={getattr(self.new_tab, 'url', None)}")
         if self.new_tab is None:
             self.logger.error("❌ new_tab 为空，无法提交订单")
             return False
         t0 = time.time()
         submit_button = self.new_tab.ele('xpath://*[@id="place-order"]', timeout=5)
-        if submit_button:
-            submit_button.click()
-            self.logger.info(f"✅ 已点击提交订单按钮！进入支付页面...（⏱ {(time.time() - t0) * 1000:.0f} 毫秒）")
-            return True
-        self.logger.error("❌ 未找到提交订单按钮元素")
+        if not submit_button:
+            self.logger.error("❌ 未找到提交订单按钮元素")
+            return False
+        submit_button.click()
+        self.logger.info(f"✅ 已点击提交订单按钮！进入支付页面...（⏱ {(time.time() - t0) * 1000:.0f} 毫秒）")
+        deadline = time.time() + 6
+        while time.time() < deadline:
+            if "Checkout-Begin" not in (self.new_tab.url or ""):
+                return True
+            time.sleep(0.3)
+        self.logger.warning("⚠️ 提交订单后没跳转，刷新结账页再提交一次")
+        try:
+            self.new_tab.get(CHECKOUT_URL)
+            self.new_tab.ele("xpath://*[@id='agreeterms']", timeout=20)
+            time.sleep(1)
+            card = self.new_tab.ele('css:input[name="paymentmethod"][value="CARD"]', timeout=5)
+            if card:
+                card.click()
+            terms = self.new_tab.ele("xpath://*[@id='agreeterms']", timeout=5)
+            if terms and not terms.states.is_checked:
+                terms.click()
+            time.sleep(1)
+            submit_button = self.new_tab.ele('xpath://*[@id="place-order"]', timeout=5)
+            if submit_button:
+                submit_button.click()
+                self.logger.info(f"✅ 刷新后已再次点击提交订单按钮（⏱ {(time.time() - t0) * 1000:.0f} 毫秒）")
+                return True
+            self.logger.error("❌ 刷新后未找到提交订单按钮元素")
+        except Exception as e:
+            self.logger.error(f"❌ 刷新结账页重试提交失败: {e}")
         return False
 
     def add_to_cart_and_checkout_drissionpage(self):
@@ -2253,7 +2284,12 @@ return fetch(arguments[0], {
         api_result = self._add_phone_once()
         if api_result == "cf_blocked":
             # 三种加车方式打的是同一个接口，被拦后再连发只会被拦得更久：
-            # 页面上真有验证就等人点完再试一次；没有验证（限流）就退避，过一会儿再试
+            # 页面上真有验证就等人点完再试一次；没有验证（限流）就退避，过一会儿再试。
+            # 限流时不重开商品页：整页加载会再打一堆请求，限流解得更慢。
+            if not self._is_cf_challenge_page():
+                self.logger.warning("⚠️ 当前页面没有验证框：被拦的只是「加入购物车」请求（限流），不刷新页面，退避后再试")
+                self._note_add_blocked()
+                return False
             if self._wait_user_pass_cf("加入购物车请求"):
                 api_result = self._add_phone_once()
             if api_result == "cf_blocked":
@@ -2679,7 +2715,8 @@ return fetch(arguments[0], {
                             self.logger.info(f"🎉 抢购成功！请手动完成后续支付流程。（⏱ 发现有货到点提交共 {time.time() - found_at:.2f} 秒）")
                             try:
                                 is_payment_page = False
-                                deadline = time.time() + 10
+                                # 提交失败会自动刷新结账页再点一次，那条路径要 20 多秒
+                                deadline = time.time() + 30
                                 next_log = 0
                                 while time.time() < deadline:
                                     cur = self.new_tab.url or ""
@@ -2732,7 +2769,8 @@ return fetch(arguments[0], {
                                 time.sleep(60)
                         else:
                             self.logger.error("抢购失败，继续监控...")
-                            self.tab.refresh()
+                            if time.time() >= self._add_retry_at:
+                                self.tab.refresh()
                             time.sleep(FAST_RETRY_DELAY)
                     else:
                         # 按设定的"每 N 秒检查10次"补足等待（已扣掉检查本身的耗时）
