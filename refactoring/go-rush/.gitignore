@@ -1,0 +1,8 @@
+bin/
+chrome_profiles/
+*.log
+account.txt
+proxy.txt
+auth.json
+smtp.json
+._*

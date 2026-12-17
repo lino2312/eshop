@@ -1,0 +1,97 @@
+<!doctype html>
+<html lang="zh-HK">
+<head>
+<meta charset="utf-8">
+<title>存货监控 — go-rush</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+  :root { --bg:#0f1419; --card:#1a2332; --line:#2a3a50; --text:#e8eef7; --muted:#8aa0b8; --out:#d4a017; --in:#3ddc84; --bad:#ff6b6b; --wait:#6b7c93; }
+  * { box-sizing: border-box; }
+  body { margin:0; font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif; background:var(--bg); color:var(--text); }
+  header { padding:16px 24px; border-bottom:1px solid var(--line); display:flex; justify-content:space-between; align-items:baseline; gap:16px; }
+  h1 { font-size:18px; margin:0; font-weight:600; }
+  .meta { color:var(--muted); font-size:13px; }
+  main { padding:24px; max-width:1100px; margin:0 auto; }
+  .hero { background:var(--card); border:1px solid var(--line); border-radius:16px; padding:32px 24px; text-align:center; margin-bottom:20px; }
+  .hero .label { color:var(--muted); font-size:13px; letter-spacing:.08em; }
+  .hero .status { font-size:64px; font-weight:700; line-height:1.1; margin:12px 0 8px; }
+  .hero.out .status { color:var(--out); }
+  .hero.in .status { color:var(--in); }
+  .hero.blocked .status { color:var(--bad); }
+  .hero.wait .status { color:var(--wait); }
+  .hero .sub { color:var(--muted); font-size:15px; }
+  .hero.in { box-shadow:0 0 0 2px var(--in) inset; }
+  table { width:100%; border-collapse:collapse; background:var(--card); border-radius:12px; overflow:hidden; margin:8px 0 24px; }
+  th, td { text-align:left; padding:10px 14px; border-bottom:1px solid var(--line); font-size:14px; }
+  th { color:var(--muted); font-weight:500; font-size:12px; }
+  .pill { display:inline-block; padding:2px 8px; border-radius:99px; font-size:12px; }
+  .pill.in { background:#143d2a; color:var(--in); }
+  .pill.out { background:#3d3214; color:var(--out); }
+  .pill.bad { background:#3d1414; color:var(--bad); }
+  h2 { font-size:15px; margin:0 0 8px; color:var(--muted); font-weight:500; }
+  #dot { width:8px; height:8px; border-radius:50%; display:inline-block; background:var(--bad); margin-right:6px; }
+  #dot.on { background:var(--in); }
+</style>
+</head>
+<body>
+<header>
+  <h1><span id="dot"></span>存货实时监控</h1>
+  <div class="meta">目标：<b id="target">—</b>　运行 <span id="uptime">—</span>　已查 <span id="polls">0</span> 次　加购广播 <span id="buys">0</span></div>
+</header>
+<main>
+  <div class="hero wait" id="hero">
+    <div class="label">当前库存</div>
+    <div class="status" id="stockStatus">等待上报</div>
+    <div class="sub" id="stockSub">客户端连上并开始查库存后，这里会每 1.5 秒刷新</div>
+  </div>
+  <h2>在线账号</h2>
+  <table>
+    <thead><tr><th>账号</th><th>角色</th><th>状态</th><th>库存</th><th>最近上报</th></tr></thead>
+    <tbody id="clients"><tr><td colspan="5" style="color:#8aa0b8">还没有抢购客户端连上</td></tr></tbody>
+  </table>
+  <h2>下单结果</h2>
+  <table>
+    <thead><tr><th>时间</th><th>账号</th><th>结果</th><th>商品</th><th>金额</th><th>说明</th></tr></thead>
+    <tbody id="results"><tr><td colspan="6" style="color:#8aa0b8">暂无</td></tr></tbody>
+  </table>
+</main>
+<script>
+const $ = id => document.getElementById(id);
+function esc(s){ return String(s||'').replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c])); }
+function render(s){
+  $('target').textContent = s.target_desc || '—';
+  $('uptime').textContent = s.uptime || '—';
+  $('polls').textContent = s.polls || 0;
+  $('buys').textContent = s.buy_signals || 0;
+  const st = (s.stock && s.stock.status) || 'wait';
+  const hero = $('hero');
+  hero.className = 'hero ' + st;
+  const label = {wait:'等待上报', out:'暂无货', in:'有货', blocked:'被拦截'}[st] || st;
+  $('stockStatus').textContent = label;
+  $('stockSub').textContent = s.stock && s.stock.detail ? s.stock.detail : '客户端连上并开始查库存后，这里会每 1.5 秒刷新';
+  const cs = (s.clients||[]).filter(c => c.role !== 'view');
+  $('clients').innerHTML = cs.length ? cs.map(c => {
+    const pill = c.blocked ? '<span class="pill bad">拦截</span>' : c.in_stock ? '<span class="pill in">有货</span>' : '<span class="pill out">暂无货</span>';
+    return `<tr><td>${esc(c.account)}</td><td>${esc(c.role)}</td><td>${esc(c.state)}</td><td>${pill} ${esc(c.stock_name||'')}</td><td>${esc(c.last_seen)}</td></tr>`;
+  }).join('') : '<tr><td colspan="5" style="color:#8aa0b8">还没有抢购客户端连上</td></tr>';
+  const rs = s.results || [];
+  $('results').innerHTML = rs.length ? rs.map(r =>
+    `<tr><td>${esc(r.time)}</td><td>${esc(r.account)}</td><td class="${r.ok?'ok':''}">${r.ok?'成功':'失败'}</td><td>${esc(r.name)}</td><td>${esc(r.amount)}</td><td>${esc(r.detail)}</td></tr>`
+  ).join('') : '<tr><td colspan="6" style="color:#8aa0b8">暂无</td></tr>';
+}
+async function pull(){
+  try {
+    const s = await (await fetch('/status')).json();
+    render(s);
+  } catch(e) {}
+}
+pull();
+setInterval(pull, 1000);
+const proto = location.protocol === 'https:' ? 'wss' : 'ws';
+const ws = new WebSocket(proto + '://' + location.host + '/ws');
+ws.onopen = () => { $('dot').className = 'on'; ws.send(JSON.stringify({type:'hello', account:'监控窗口', role:'view'})); };
+ws.onclose = () => { $('dot').className = ''; };
+ws.onmessage = pull;
+</script>
+</body>
+</html>
